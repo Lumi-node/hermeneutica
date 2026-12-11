@@ -1,0 +1,3 @@
+# The root .gitignore ignores *.svg and *.png; the README figures in this folder are kept.
+!*.svg
+!*.png
