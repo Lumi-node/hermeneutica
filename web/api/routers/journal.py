@@ -139,7 +139,7 @@ async def get_fruits_comparison():
 @router.get("/training-composition")
 async def get_training_composition():
     """Get training data composition for v3 and v4."""
-    datasets_dir = PROJECT_ROOT / "training" / "datasets"
+    datasets_dir = _PROJECT_ROOT / "training" / "datasets"
 
     compositions = []
     for version, filename in [("v3", "train_v3.jsonl"), ("v4", "train_v4.jsonl")]:
