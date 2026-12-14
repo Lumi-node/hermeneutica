@@ -1,9 +1,12 @@
 from typing import List, Dict, Optional, Any
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel, ConfigDict
 from .. import db
 from ..embeddings import embed_query, format_pgvector, MODEL_NAME as PRINCIPLE_EMBED_MODEL
 import asyncio
+import logging
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/explore")
 
@@ -345,23 +348,17 @@ async def _batch_fetch_labels(conn, node_ids: Dict[str, set]) -> Dict[str, str]:
 
 
 @router.get("/principles")
-async def principles(q: str, limit: int = 20) -> List[PrincipleResult]:
+async def principles(q: str, response: Response, limit: int = 20) -> List[PrincipleResult]:
     """
     Semantic search over distilled moral principles.
 
-    Embeds the query with bge-small-en-v1.5 and ranks principles by cosine
-    similarity against pre-computed principle_embeddings (pgvector HNSW).
-    Falls back to trigram match if principle_embeddings is empty for the
-    configured model, so the endpoint still returns something on a fresh DB.
+    When principle_embeddings holds vectors for bge-small-en-v1.5, embeds the
+    query with that model and ranks principles by cosine similarity (pgvector
+    HNSW). When it holds none, when the table is missing, or when the
+    embedding step fails, ranks them by trigram match on the query text
+    instead. The X-Search-Mode response header says which was used:
+    "meaning" or "trigram".
     """
-    # Embed the user query (CPU, ~20-40ms). Offloaded to a thread so the
-    # async event loop isn't blocked by ONNX inference.
-    try:
-        vec = await asyncio.to_thread(embed_query, q)
-        vec_str = format_pgvector(vec)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Embedding failed: {e}")
-
     semantic_query = """
         SELECT
             dp.id as principle_id,
@@ -406,12 +403,33 @@ async def principles(q: str, limit: int = 20) -> List[PrincipleResult]:
     """
 
     async with db.pool.acquire() as conn:
-        rows = await conn.fetch(semantic_query, vec_str, PRINCIPLE_EMBED_MODEL, limit)
+        rows = []
+        mode = "trigram"
+        # Search by meaning only when vectors for the configured model exist.
+        # Asking first means a database without them never loads the embedding
+        # model, and a failure anywhere on this path (no table, vectors of
+        # another size, the model cannot be fetched) ends in the trigram match,
+        # not in an error.
+        try:
+            has_vectors = await conn.fetchval(
+                "SELECT 1 FROM principle_embeddings WHERE model_name = $1 LIMIT 1",
+                PRINCIPLE_EMBED_MODEL,
+            )
+            if has_vectors:
+                # ONNX inference runs in a thread so the event loop is not blocked.
+                vec = await asyncio.to_thread(embed_query, q)
+                rows = await conn.fetch(
+                    semantic_query, format_pgvector(vec), PRINCIPLE_EMBED_MODEL, limit
+                )
+                if rows:
+                    mode = "meaning"
+        except Exception:
+            logger.exception("Principle search by meaning failed; using the trigram match")
+            rows = []
 
-        # Fallback: if no embeddings exist for the configured model, use trigram
-        # search on the raw query text so the endpoint keeps working.
         if not rows:
             rows = await conn.fetch(fallback_query, q, limit)
+        response.headers["X-Search-Mode"] = mode
 
         # Batch fetch ethics scores by classification_id
         classification_ids = [row["classification_id"] for row in rows]
