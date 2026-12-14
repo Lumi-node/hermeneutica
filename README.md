@@ -159,8 +159,8 @@ which takes several source downloads and a GPU to build.
 
 ### Requirements
 
-- PostgreSQL 16 with the [pgvector](https://github.com/pgvector/pgvector) and `pg_trgm`
-  extensions
+- PostgreSQL 16 with the [pgvector](https://github.com/pgvector/pgvector) extension (0.5 or
+  later, for its HNSW indexes) and `pg_trgm`
 - Python 3.12 or later and Node.js 20 or later
 - A CUDA GPU that can hold Qwen3-Embedding-8B in float16, for the embedding step
 - An Anthropic API key, only to label chapters that are not already in `data/hermeneutics/`
@@ -194,15 +194,13 @@ sudo -u postgres createdb bible_research
 python -m etl.00_init_schema
 ```
 
-`etl.00_init_schema` runs `sql/schema.sql`. Its `CREATE TABLE` statements have no
-`IF NOT EXISTS`, so run it once, on an empty database. Two things in the schema need changing
-before the later steps:
-
-- It declares the `embedding` columns of `verse_embeddings`, `strongs_embeddings` and
-  `chapter_embeddings` as `vector(768)`, from an earlier model. `src/embeddings.py` writes
-  2,000 numbers per row, so change those columns to `vector(2000)` first.
-- It has no tables for the UMAP coordinates. The `CREATE TABLE` statements for
-  `umap_verse_coords` and `umap_strongs_coords` are in `web/ARCHITECTURE.md`, section 12.3.
+`etl.00_init_schema` runs `sql/schema.sql` in one transaction. The file creates every table
+the loaders, the scripts in `src/` and `web/api/precompute/` and the API read or write,
+including the topical index, the UMAP coordinates and the embedding tables: `vector(2000)` for
+the Qwen3-Embedding-8B vectors that `src/embeddings.py` writes, `vector(384)` for the
+principle vectors. Its `CREATE TABLE` statements have no `IF NOT EXISTS`, so run it once, on an
+empty database. `python -m pytest tests` checks the file against the code, and runs it on a
+scratch database when `HERMENEUTICA_TEST_PG` is set (see `tests/test_schema.py`).
 
 ### 3. Load
 

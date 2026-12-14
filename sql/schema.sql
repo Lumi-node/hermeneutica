@@ -78,7 +78,14 @@ CREATE TABLE strongs_entries (
     detailed_definition TEXT         NOT NULL,           -- Full BDB/Thayer entry
     kjv_usage           TEXT,                            -- KJV translation frequency stats
     root_strongs        VARCHAR(10),                     -- Etymology link (self-referencing)
-    part_of_speech      VARCHAR(30)                      -- noun, verb, adjective, etc.
+    part_of_speech      VARCHAR(30),                     -- noun, verb, adjective, etc.
+    -- Filled by etl/05b_enhance_strongs.py (STEPBible TBESH/TBESG)
+    gloss               VARCHAR(200),                    -- short English gloss
+    morphology          VARCHAR(30),
+    extended_definition TEXT,
+    sub_meanings        JSONB,                           -- disambiguated senses
+    -- Filled by etl/05c_load_twot_refs.py
+    twot_ref            TEXT                             -- e.g. '2304a'; shared base number = word family
 );
 CREATE INDEX idx_strongs_language ON strongs_entries (language);
 CREATE INDEX idx_strongs_root    ON strongs_entries (root_strongs);
@@ -127,6 +134,26 @@ CREATE TABLE cross_references (
 CREATE INDEX idx_xref_source ON cross_references (source_verse_id);
 CREATE INDEX idx_xref_target ON cross_references (target_verse_id);
 CREATE INDEX idx_xref_score  ON cross_references (relevance_score DESC);
+
+
+-- ============================================================
+-- 4b. TOPICAL INDEX (Nave's + Torrey's, via MetaV; etl/08_load_naves_topical.py)
+-- ============================================================
+
+-- One row per MetaV topic/subtopic; `id` is MetaV's TopicID
+CREATE TABLE nave_topics (
+    id              INTEGER      PRIMARY KEY,
+    topic           VARCHAR(120) NOT NULL,
+    subtopic        VARCHAR(200)
+);
+CREATE INDEX idx_nave_topic ON nave_topics (topic);
+
+CREATE TABLE nave_topic_verses (
+    topic_id        INTEGER      NOT NULL,          -- nave_topics.id
+    verse_id        INTEGER      NOT NULL,          -- KJV verses.id
+    PRIMARY KEY (topic_id, verse_id)
+);
+CREATE INDEX idx_ntv_verse ON nave_topic_verses (verse_id);
 
 
 -- ============================================================
@@ -186,15 +213,21 @@ CREATE INDEX idx_pem_subset ON principle_ethics_mapping (ethics_subset, relevanc
 
 
 -- ============================================================
--- 6. VECTOR EMBEDDINGS (pgvector, 768-dim for BAAI/bge-base-en-v1.5)
+-- 6. VECTOR EMBEDDINGS (pgvector)
 -- ============================================================
+-- Verses, chapters, Strong's entries and confession items: Qwen/Qwen3-Embedding-8B,
+-- whose 4,096 dimensions src/embeddings.py truncates to the first 2,000 and
+-- re-normalises (EMBEDDING_DIM in etl/config.py). 2,000 is the most an HNSW
+-- index on the `vector` type accepts.
+-- Principles: BAAI/bge-small-en-v1.5, 384 dimensions, so that the API can embed
+-- a query on CPU (etl/11_embed_principles.py, web/api/embeddings.py).
 
--- Per-verse embeddings (one per verse per translation per model)
+-- Per-verse embeddings (one per verse per model)
 CREATE TABLE verse_embeddings (
     id              SERIAL       PRIMARY KEY,
     verse_id        INTEGER      NOT NULL REFERENCES verses(id) ON DELETE CASCADE,
-    model_name      VARCHAR(80)  NOT NULL DEFAULT 'BAAI/bge-base-en-v1.5',
-    embedding       vector(768)  NOT NULL,
+    model_name      VARCHAR(80)  NOT NULL DEFAULT 'Qwen/Qwen3-Embedding-8B',
+    embedding       vector(2000) NOT NULL,
     created_at      TIMESTAMPTZ  NOT NULL DEFAULT now(),
     UNIQUE (verse_id, model_name)
 );
@@ -202,13 +235,13 @@ CREATE INDEX idx_verse_emb_hnsw ON verse_embeddings
     USING hnsw (embedding vector_cosine_ops)
     WITH (m = 16, ef_construction = 64);
 
--- Per-chapter embeddings (mean-pooled or direct)
+-- Per-chapter embeddings (the chapter's verses joined, first 2,048 characters)
 CREATE TABLE chapter_embeddings (
     id              SERIAL       PRIMARY KEY,
     chapter_id      INTEGER      NOT NULL REFERENCES chapters(id) ON DELETE CASCADE,
     translation_id  SMALLINT     NOT NULL REFERENCES translations(id),
-    model_name      VARCHAR(80)  NOT NULL DEFAULT 'BAAI/bge-base-en-v1.5',
-    embedding       vector(768)  NOT NULL,
+    model_name      VARCHAR(80)  NOT NULL DEFAULT 'Qwen/Qwen3-Embedding-8B',
+    embedding       vector(2000) NOT NULL,
     created_at      TIMESTAMPTZ  NOT NULL DEFAULT now(),
     UNIQUE (chapter_id, translation_id, model_name)
 );
@@ -216,12 +249,12 @@ CREATE INDEX idx_chapter_emb_hnsw ON chapter_embeddings
     USING hnsw (embedding vector_cosine_ops)
     WITH (m = 16, ef_construction = 64);
 
--- Per-principle embeddings
+-- Per-principle embeddings (etl/11_embed_principles.py --reset recreates this table)
 CREATE TABLE principle_embeddings (
     id              SERIAL       PRIMARY KEY,
     principle_id    INTEGER      NOT NULL REFERENCES distilled_principles(id) ON DELETE CASCADE,
-    model_name      VARCHAR(80)  NOT NULL DEFAULT 'BAAI/bge-base-en-v1.5',
-    embedding       vector(768)  NOT NULL,
+    model_name      VARCHAR(80)  NOT NULL DEFAULT 'BAAI/bge-small-en-v1.5',
+    embedding       vector(384)  NOT NULL,
     created_at      TIMESTAMPTZ  NOT NULL DEFAULT now(),
     UNIQUE (principle_id, model_name)
 );
@@ -229,18 +262,38 @@ CREATE INDEX idx_principle_emb_hnsw ON principle_embeddings
     USING hnsw (embedding vector_cosine_ops)
     WITH (m = 16, ef_construction = 64);
 
--- Per-Strong's-entry embeddings (embed the definition)
+-- Per-Strong's-entry embeddings (transliteration, gloss and definition)
 CREATE TABLE strongs_embeddings (
     id              SERIAL       PRIMARY KEY,
     strongs_id      INTEGER      NOT NULL REFERENCES strongs_entries(id) ON DELETE CASCADE,
-    model_name      VARCHAR(80)  NOT NULL DEFAULT 'BAAI/bge-base-en-v1.5',
-    embedding       vector(768)  NOT NULL,
+    model_name      VARCHAR(80)  NOT NULL DEFAULT 'Qwen/Qwen3-Embedding-8B',
+    embedding       vector(2000) NOT NULL,
     created_at      TIMESTAMPTZ  NOT NULL DEFAULT now(),
     UNIQUE (strongs_id, model_name)
 );
 CREATE INDEX idx_strongs_emb_hnsw ON strongs_embeddings
     USING hnsw (embedding vector_cosine_ops)
     WITH (m = 16, ef_construction = 64);
+
+-- 3D coordinates from UMAP over the verse and Strong's embeddings
+-- (web/api/precompute/umap_verses.py, umap_strongs.py)
+CREATE TABLE umap_verse_coords (
+    verse_id    INTEGER PRIMARY KEY REFERENCES verses(id),
+    x           REAL NOT NULL,
+    y           REAL NOT NULL,
+    z           REAL NOT NULL,
+    model_name  VARCHAR(80) NOT NULL DEFAULT 'Qwen/Qwen3-Embedding-8B'
+);
+CREATE INDEX idx_umap_verse_model ON umap_verse_coords (model_name);
+
+CREATE TABLE umap_strongs_coords (
+    strongs_id  INTEGER PRIMARY KEY REFERENCES strongs_entries(id),
+    x           REAL NOT NULL,
+    y           REAL NOT NULL,
+    z           REAL NOT NULL,
+    model_name  VARCHAR(80) NOT NULL DEFAULT 'Qwen/Qwen3-Embedding-8B'
+);
+CREATE INDEX idx_umap_strongs_model ON umap_strongs_coords (model_name);
 
 
 -- ============================================================
@@ -264,10 +317,11 @@ CREATE INDEX idx_ke_target    ON knowledge_edges (target_type, target_id);
 CREATE INDEX idx_ke_edge_type ON knowledge_edges (edge_type);
 CREATE INDEX idx_ke_weight    ON knowledge_edges (weight DESC);
 
--- Canonical theme identifiers (for graph node reference)
+-- Canonical theme identifiers (for graph node reference).
+-- src/knowledge_graph.py fills theme_name from nave_topics.topic, so it is as wide.
 CREATE TABLE theme_nodes (
     id              SERIAL       PRIMARY KEY,
-    theme_name      VARCHAR(40)  NOT NULL UNIQUE,
+    theme_name      VARCHAR(120) NOT NULL UNIQUE,
     description     TEXT
 );
 
@@ -347,6 +401,8 @@ LEFT JOIN strongs_entries se ON se.strongs_number = wa.strongs_number;
 -- ============================================================
 -- 9. CONFESSIONS & CREEDS
 -- ============================================================
+-- etl/10_load_confessions.py creates the same tables and views with
+-- IF NOT EXISTS, then empties and reloads them.
 
 -- The confessional documents themselves
 CREATE TABLE confessions (
@@ -376,8 +432,7 @@ CREATE TABLE confession_items (
     question_text       TEXT,                          -- catechisms only: the question
     answer_text         TEXT,                          -- catechisms: answer; confessions: body text
     answer_with_proofs  TEXT,                          -- text with [1] [a] proof markers
-    sort_order          SMALLINT     NOT NULL DEFAULT 0,
-    UNIQUE (confession_id, COALESCE(parent_id, 0), item_number)
+    sort_order          SMALLINT     NOT NULL DEFAULT 0
 );
 CREATE INDEX idx_ci_confession ON confession_items (confession_id);
 CREATE INDEX idx_ci_parent     ON confession_items (parent_id);
@@ -390,12 +445,23 @@ CREATE TABLE confession_proof_texts (
     item_id         INTEGER      NOT NULL REFERENCES confession_items(id) ON DELETE CASCADE,
     verse_id        INTEGER      REFERENCES verses(id),        -- NULL if verse not resolved
     proof_group     VARCHAR(5)   NOT NULL,                      -- 'a','b','1','2' — footnote marker
-    osis_ref        TEXT         NOT NULL,                       -- original ref string for provenance
-    UNIQUE (item_id, proof_group, COALESCE(verse_id, 0))
+    osis_ref        TEXT         NOT NULL                        -- original ref string for provenance
 );
 CREATE INDEX idx_cpt_item      ON confession_proof_texts (item_id);
 CREATE INDEX idx_cpt_verse     ON confession_proof_texts (verse_id);
 CREATE INDEX idx_cpt_group     ON confession_proof_texts (proof_group);
+
+-- Confession-item embeddings, compared with verse_embeddings by
+-- GET /api/confessions/proof-analysis/{verse_id}?item_id=N. No script in this
+-- repository fills this table; without rows that comparison returns null.
+CREATE TABLE confession_item_embeddings (
+    id                  SERIAL       PRIMARY KEY,
+    confession_item_id  INTEGER      NOT NULL REFERENCES confession_items(id) ON DELETE CASCADE,
+    model_name          VARCHAR(80)  NOT NULL DEFAULT 'Qwen/Qwen3-Embedding-8B',
+    embedding           vector(2000) NOT NULL,
+    created_at          TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    UNIQUE (confession_item_id, model_name)
+);
 
 -- Denormalized view: confession items with parent context
 CREATE OR REPLACE VIEW v_confession_items AS
