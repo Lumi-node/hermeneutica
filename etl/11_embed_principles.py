@@ -9,7 +9,10 @@ Idempotent: skips principles already embedded with this model.
 Usage:
     python -m etl.11_embed_principles                 # embed all unembedded
     python -m etl.11_embed_principles --reset         # drop + recreate table, then embed all
-    DATABASE_URL=postgres://... python -m etl.11_embed_principles   # against remote DB
+    DB_HOST=... DB_USER=... DB_PASSWORD=... python -m etl.11_embed_principles   # against remote DB
+
+etl.db.get_connection() reads DB_HOST, DB_PORT, DB_USER and DB_PASSWORD (database
+bible_research); it does not read DATABASE_URL.
 """
 
 import argparse

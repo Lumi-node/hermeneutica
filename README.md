@@ -62,6 +62,13 @@ The **Explore** bar at the bottom of the 3D views has three tools:
 | Shortest Path | Pick two verses and find the shortest chain of graph links between them (breadth-first, up to six steps), with the type of each link. |
 | Principle Search | Search the 1,124 machine-written moral principles by meaning (`bge-small-en-v1.5` embeddings). |
 
+**Live site, checked 2026-12-14.** The API behind hermeneutica.xyz is an older build than this
+repository. In it, Principle Search ranks principles by shared letter sequences (trigram
+similarity), not by meaning, and the "Chapter Classification" block of the verse panel never
+loads, because `/api/hermeneutics/by-ref` answers HTTP 500 for every labelled chapter. The
+code here fixes both; they take effect when the API is rebuilt and deployed
+([Deploying](#deploying)).
+
 ## How it works
 
 <p align="center">
@@ -293,6 +300,31 @@ export it into the shell (for example `set -a; . ./.env; set +a`).
 The live API publishes its endpoints at
 [/docs](https://hermeneutica-api.blueisland-113db368.canadacentral.azurecontainerapps.io/docs).
 
+### Deploying
+
+The front end and the API are deployed separately.
+
+**Front end.** The Vercel project is connected to this GitHub repository: pushes to `main`
+produce Production deployments (GitHub lists them under the repository's deployments). The root `vercel.json` builds with
+`cd web && npm install && npm run build`, serves `web/dist`, forwards `/api/*` and `/data/*` to
+the API, and sends other paths to `index.html`. (`web/vercel.json` is an older copy of these
+settings without the `index.html` fallback; which file Vercel reads depends on the project's
+Root Directory setting, which is not stored here.)
+
+**API.** Nothing in the repository builds or deploys it. `web/Dockerfile` builds the image
+from the `web/` directory and copies `web/public/data/` into it, so first put
+`verses_bulk.bin`, `strongs_bulk.bin` and `book_matrix.json` there: run
+`web.api.precompute.book_matrix` and `web.api.precompute.export_bulk`, or download the
+current files from `https://hermeneutica.xyz/data/`. Then build the image
+(`docker build -t hermeneutica-api web`), push it to the registry the Azure container app
+`hermeneutica-api` pulls from, and point the app at the new image. The container reads
+`DATABASE_URL`, `DATABASE_SSL=true`, `RESEND_API_KEY` and `CONTACT_EMAIL`.
+
+Principle Search by meaning needs the 384-number principle vectors in the database before
+the new API serves traffic: run `python -m etl.11_embed_principles --reset` against it once.
+`etl/` connects with `DB_HOST`, `DB_PORT`, `DB_USER` and `DB_PASSWORD` (database
+`bible_research`); it does not read `DATABASE_URL`.
+
 ### Repository layout
 
 | Path | What is there |
@@ -306,6 +338,7 @@ The live API publishes its endpoints at
 | `data/hermeneutics/` | The 288 cached chapter labels |
 | `training/`, `eval/`, `experiments/`, `research/` | The research side |
 | `docs/assets/figures/` | README images; `src/figures.py` rebuilds the pipeline figure |
+| `tests/` | API and schema tests that need no database: `pip install -r web/api/requirements.txt pytest`, then `python -m pytest tests` |
 
 ## Licence
 
