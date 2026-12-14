@@ -727,6 +727,12 @@ ORDER BY principle_order;
 
 #### 4.4.6 Semantic Search
 
+> **As built:** this search was not implemented as designed. `GET /api/search/verses` returns
+> verses whose KJV text contains `q` (case-insensitive substring match, `similarity` fixed at
+> 0.5), and `/api/search/strongs` does not exist (`web/api/routers/search.py`). The API runs
+> on CPU and cannot embed a query with Qwen3-Embedding-8B, so it cannot compare a query with
+> the stored 2,000-number verse vectors. `/api/search/nearest` works as designed.
+
 | Method | Path | Description | Response |
 |--------|------|-------------|----------|
 | GET | `/api/search/verses?q=love+your+neighbor&limit=20` | Semantic verse search | `list[SemanticMatch]` |
@@ -1409,6 +1415,8 @@ GraphExplorer receives positions, updates GraphNodes + EdgeLines
 ```
 
 ### 9.4 Semantic Search
+
+> **As built:** not implemented; the search panel finds verses by text. See 4.4.6.
 
 ```
 User types "love your enemies" in SearchPanel

@@ -11,9 +11,15 @@ router = APIRouter(prefix="/search", tags=["search"])
 
 @router.get("/verses", response_model=List[SemanticMatch])
 async def search_verses(
-    q: str = Query(..., description="Search query"),
+    q: str = Query(..., description="Text to find in the verse, ignoring case"),
     limit: int = Query(20, ge=1, le=200, description="Maximum number of results")
 ):
+    """KJV verses whose text contains `q` (case-insensitive substring match).
+
+    This is a text match, not a search by meaning: the stored verse vectors come
+    from Qwen3-Embedding-8B, which the API cannot run, so a query cannot be put in
+    their space. `similarity` is always 0.5 and carries no information.
+    """
     pool = await db.get_pool()
     query = """
         SELECT v.id, b.name, ch.chapter_number, v.verse_number, v.text,

@@ -20,11 +20,12 @@ export function SearchPanel() {
   const { selectNode, setCameraTarget } = useSceneStore();
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<SearchResult[]>([]);
+  const [searchedFor, setSearchedFor] = useState('');
   const [loading, setLoading] = useState(false);
   const debounceRef = useRef<ReturnType<typeof setTimeout>>();
 
   const doSearch = useCallback(async (q: string) => {
-    if (q.length < 3) { setResults([]); return; }
+    if (q.length < 3) { setResults([]); setSearchedFor(''); return; }
     setLoading(true);
     try {
       const data = await apiFetch<SearchResult[]>('/search/verses', { q, limit: '20' });
@@ -32,6 +33,7 @@ export function SearchPanel() {
     } catch {
       setResults([]);
     } finally {
+      setSearchedFor(q);
       setLoading(false);
     }
   }, []);
@@ -67,7 +69,8 @@ export function SearchPanel() {
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Semantic search..."
+            placeholder="Find words in the verse text..."
+            aria-label="Find verses whose text contains these words"
             className="flex-1 bg-bg-secondary text-white text-sm rounded px-3 py-2 border border-white/10 focus:border-accent-blue outline-none min-h-[40px]"
             autoFocus
           />
@@ -79,7 +82,13 @@ export function SearchPanel() {
             ✕
           </button>
         </div>
+        <div className="px-3 pb-2 -mt-1 text-[10px] text-gray-500">
+          Lists verses whose KJV text contains exactly what you type, ignoring case (3 characters or more).
+        </div>
         {loading && <div className="px-3 pb-2 text-xs text-gray-500">Searching...</div>}
+        {!loading && searchedFor && searchedFor === query && results.length === 0 && (
+          <div className="px-3 pb-2 text-xs text-gray-500">No verse contains that text. Try the KJV wording, such as "thy neighbour".</div>
+        )}
         {results.length > 0 && (
           <div className="flex-1 overflow-y-auto border-t border-white/5">
             {results.map((r) => (
@@ -88,13 +97,8 @@ export function SearchPanel() {
                 onClick={() => selectAndClose(r)}
                 className="w-full text-left px-3 py-2.5 sm:py-2 hover:bg-white/5 transition min-h-[44px] sm:min-h-0"
               >
-                <div className="flex justify-between items-baseline">
-                  <span className="text-xs text-accent-blue font-medium">
-                    {r.book_name} {r.chapter_number}:{r.verse_number}
-                  </span>
-                  <span className="text-[10px] text-gray-600">
-                    {(r.similarity * 100).toFixed(0)}%
-                  </span>
+                <div className="text-xs text-accent-blue font-medium">
+                  {r.book_name} {r.chapter_number}:{r.verse_number}
                 </div>
                 <p className="text-xs text-gray-400 truncate mt-0.5">{r.text}</p>
               </button>
