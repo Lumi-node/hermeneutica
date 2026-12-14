@@ -28,6 +28,8 @@ class Classification(BaseModel):
     ethics_scores: List[EthicsScore]
     principles: List[PrincipleBrief]
     classified_by: Optional[str] = None
-    classified_at: Optional[str] = None
+    # passage_classifications.classified_at is TIMESTAMPTZ; asyncpg returns a
+    # datetime, which a `str` field rejects (every classified chapter was a 500).
+    classified_at: Optional[datetime] = None
 
     model_config = ConfigDict(from_attributes=True)
