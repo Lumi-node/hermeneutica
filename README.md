@@ -60,14 +60,14 @@ The **Explore** bar at the bottom of the 3D views has three tools:
 |---|---|
 | Theme Tracer | Pick a Nave's topic and list its verses from Genesis to Revelation, with a count per testament and a timeline by book. |
 | Shortest Path | Pick two verses and find the shortest chain of graph links between them (breadth-first, up to six steps), with the type of each link. |
-| Principle Search | Search the 1,124 machine-written moral principles by meaning (`bge-small-en-v1.5` embeddings). |
+| Principle Search | Search the 1,124 machine-written moral principles: by meaning (`bge-small-en-v1.5` embeddings) when the database holds the principle vectors, by shared letter sequences when it does not. The live site does the second today. |
 
 **Live site, checked 2026-12-14.** The API behind hermeneutica.xyz is an older build than this
 repository. In it, Principle Search ranks principles by shared letter sequences (trigram
 similarity), not by meaning, and the "Chapter Classification" block of the verse panel never
 loads, because `/api/hermeneutics/by-ref` answers HTTP 500 for every labelled chapter. The
-code here fixes both; they take effect when the API is rebuilt and deployed
-([Deploying](#deploying)).
+code here fixes the second, and searches principles by meaning once their vectors are in the
+database. Both take effect when the API is rebuilt and deployed ([Deploying](#deploying)).
 
 ## How it works
 
@@ -320,8 +320,10 @@ current files from `https://hermeneutica.xyz/data/`. Then build the image
 `hermeneutica-api` pulls from, and point the app at the new image. The container reads
 `DATABASE_URL`, `DATABASE_SSL=true`, `RESEND_API_KEY` and `CONTACT_EMAIL`.
 
-Principle Search by meaning needs the 384-number principle vectors in the database before
-the new API serves traffic: run `python -m etl.11_embed_principles --reset` against it once.
+Principle Search by meaning needs the 384-number principle vectors in the database: run
+`python -m etl.11_embed_principles --reset` against it once. Until then, and whenever that
+path fails, the route ranks by trigram match. Its `X-Search-Mode` response header says which
+was used: `meaning` or `trigram`.
 `etl/` connects with `DB_HOST`, `DB_PORT`, `DB_USER` and `DB_PASSWORD` (database
 `bible_research`); it does not read `DATABASE_URL`.
 
